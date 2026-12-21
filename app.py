@@ -4,6 +4,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from market_view import render_market_data
+from monte_carlo_view import render_monte_carlo
 from pricing import (
     black_scholes,
     black_scholes_greeks,
@@ -11,31 +12,31 @@ from pricing import (
 )
 
 
-def price_curve(spots, calls, puts, spot):
-    """Plot both prices against stock price at the selected volatility."""
+def price_curve(values, calls, puts, selected, title="Stock price", prefix="$", suffix=""):
+    """Plot both prices while varying one input."""
     figure = go.Figure()
     for name, prices, color in (
         ("Call", calls, "#087f75"),
         ("Put", puts, "#bb5a19"),
     ):
         figure.add_scatter(
-            x=spots,
+            x=values,
             y=prices,
             name=name,
             mode="lines",
             line={"color": color, "width": 3},
             hovertemplate="$%{y:,.2f}",
         )
-    figure.add_vline(x=spot, line_dash="dot", line_color="#8292a5")
+    figure.add_vline(x=selected, line_dash="dot", line_color="#8292a5")
     figure.update_layout(
         height=335,
         margin={"l": 4, "r": 16, "t": 35, "b": 4},
         legend={"orientation": "h", "y": 1.03, "yanchor": "bottom", "x": 0},
-        xaxis_title="Stock price",
+        xaxis_title=title,
         yaxis_title="Option value",
         hovermode="x unified",
     )
-    figure.update_xaxes(tickprefix="$", hoverformat=",.2f")
+    figure.update_xaxes(tickprefix=prefix, ticksuffix=suffix, hoverformat=",.2f")
     figure.update_yaxes(tickprefix="$", rangemode="tozero")
     return figure
 
@@ -91,6 +92,25 @@ def greek_table(spot, strike, volatility, rate, years):
     return table.style.format({"Call": "{:.4f}", "Put": "{:.4f}"})
 
 
+def render_time_and_rate(spot, strike, volatility, rate, years):
+    st.subheader("Time to expiry and interest rates")
+    st.caption("Each chart varies one input. Dotted lines mark the selected days and rate.")
+    time_column, rate_column = st.columns(2)
+    days = round(years * 365)
+    horizon = max(30, days)
+    dates = np.unique(np.append(np.linspace(0, horizon, min(horizon, 120) + 1).round(), days))
+    prices = black_scholes(spot, strike, volatility, rate, dates / 365)
+    time_column.plotly_chart(
+        price_curve(dates, *prices, days, "Days to expiry", prefix=""), key="expiry_curve"
+    )
+    rates = rate + np.linspace(-0.02, 0.02, 81)
+    prices = black_scholes(spot, strike, volatility, rates, years)
+    rate_column.plotly_chart(
+        price_curve(rates * 100, *prices, rate * 100, "Risk-free rate", prefix="", suffix="%"),
+        key="rate_curve",
+    )
+
+
 def render_pricing(spot, strike, volatility, rate, years):
     call, put = black_scholes(spot, strike, volatility, rate, years)
 
@@ -107,13 +127,14 @@ def render_pricing(spot, strike, volatility, rate, years):
         st.plotly_chart(price_curve(curve_spots, calls, puts, spot), key="price_curve")
 
     with risk_column:
-        st.subheader("Greeks")
+        st.subheader("Black–Scholes Greeks")
         if volatility > 0 and years > 0:
             st.caption("Vega and Rho use a one-percentage-point (pp) move.")
             st.table(greek_table(spot, strike, volatility, rate, years))
         else:
             st.info("Greeks are available when volatility and time to expiry are both positive.")
 
+    render_time_and_rate(spot, strike, volatility, rate, years)
     st.subheader("Stock price and volatility scenarios")
     st.caption("The diamond marks your selected inputs. Hover over a cell to see its model price.")
     option = st.radio("Option type", ("Call", "Put"), horizontal=True, key="scenario_option")
@@ -134,11 +155,19 @@ def main():
 
     with st.sidebar:
         st.header("Model inputs")
-        spot = st.number_input("Stock price ($)", min_value=0.01, value=100.0, step=1.0, key="spot")
+        spot = st.number_input(
+            "Stock price ($)", min_value=0.01, value=100.0, step=1.0, key="spot",
+            on_change=st.session_state.pop, args=("spot_source", None),
+        )
+        if st.session_state.get("spot_source"):
+            st.caption(f"Copied snapshot · {st.session_state['spot_source']}")
         strike = st.number_input("Strike price ($)", min_value=0.01, value=100.0, step=1.0, key="strike")
         volatility_pct = st.number_input(
-            "Annual volatility (%)", min_value=0.0, value=25.0, step=1.0, key="volatility"
+            "Annual volatility (%)", min_value=0.0, value=25.0, step=1.0, key="volatility",
+            on_change=st.session_state.pop, args=("volatility_source", None),
         )
+        if st.session_state.get("volatility_source"):
+            st.caption(f"Copied snapshot · {st.session_state['volatility_source']}")
         rate_pct = st.number_input(
             "Risk-free rate (%)", min_value=-100.0, max_value=100.0, value=4.0, step=0.25, key="rate"
         )
@@ -147,10 +176,13 @@ def main():
         )
 
     st.title("Options Risk Dashboard")
-    st.caption("Black–Scholes values per share for European options on a stock with no dividends.")
-    pricing_tab, market_tab = st.tabs(("Pricing", "Market data"))
+    st.caption("Theoretical option values per share for a stock with no dividends.")
+    model_inputs = (spot, strike, volatility_pct / 100, rate_pct / 100, days / 365)
+    pricing_tab, simulation_tab, market_tab = st.tabs(("Pricing", "Monte Carlo", "Market data"))
     with pricing_tab:
-        render_pricing(spot, strike, volatility_pct / 100, rate_pct / 100, days / 365)
+        render_pricing(*model_inputs)
+    with simulation_tab:
+        render_monte_carlo(*model_inputs)
     with market_tab:
         render_market_data()
 

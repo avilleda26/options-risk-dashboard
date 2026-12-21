@@ -1,0 +1,25 @@
+name: Dashboard tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Install dashboard dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run unit tests and Streamlit smoke tests
+        run: python -B -W error -m unittest discover -v
+      - name: Compare European estimates with Black–Scholes
+        run: python -B -W error validate_models.py

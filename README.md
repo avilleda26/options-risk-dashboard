@@ -1,16 +1,12 @@
-# Options Risk Dashboard
+# Options Pricing & Risk Analytics Dashboard
 
-A Streamlit dashboard for pricing European calls and puts with Black–Scholes, checking the five option Greeks, and exploring how stock price and volatility affect theoretical values.
+Price a European option two ways, then explore how the payoff changes when a barrier, an average or a running extreme matters. This Streamlit app combines Black–Scholes prices and Greeks, Monte Carlo simulation, scenario charts and optional Yahoo Finance data.
 
-## What you can do
-
-- **Price an option.** Enter stock price, strike, annualized volatility, risk-free rate, and calendar days to expiry. Compare call and put prices, Delta, Gamma, Vega, Theta, and Rho.
-- **Explore scenarios.** Use the price curves for a stock-price sweep or the heatmap for joint changes in stock price and volatility.
-- **Inspect market data.** Fetch a recent five-minute price, save daily history to SQLite, estimate realized volatility from adjusted returns, and browse available calls and puts by expiry.
+**Start with the [two-minute interview demo](DEMO.md)** or see [model validation and market data checks](VALIDATION.md).
 
 ## Run locally
 
-The project has been tested with Python 3.14.
+Use Python 3.14. From the repository root on macOS or Linux, run
 
 ```bash
 python3 -m venv .venv
@@ -18,29 +14,69 @@ python3 -m venv .venv
 .venv/bin/python -m streamlit run app.py --server.address 127.0.0.1
 ```
 
-Run these commands from the project directory, then open the URL Streamlit prints. The **Pricing** tab works with manual inputs. In **Market data**, enter a symbol such as `SPY` and choose **Download daily prices**, **Fetch recent price**, or **Find option expirations**. The two **Use … in calculator** buttons copy a USD stock price or the calculated volatility to the pricing inputs.
+Open the local URL printed by Streamlit. Pricing and simulation work offline after installation.
 
-## Model and data assumptions
+## Explore the dashboard
 
-- Black–Scholes assumes European exercise, no dividends, and constant annualized volatility and continuously compounded risk-free rate. The calculator uses a 365-day year and reports values per share. Listed contracts may have different exercise or dividend assumptions.
-- Vega and Rho are shown per one-percentage-point move, and Theta is shown per calendar day elapsed. At zero volatility or zero time to expiry, the calculator returns the corresponding payoff value and suppresses the regular Greek formulas.
-- Yahoo Finance data is fetched on demand through [yfinance](https://github.com/ranaroussi/yfinance). The latest available price is a five-minute bar with its start time, and data can be delayed. Daily history is stored locally by ticker and trading date in `market_history.sqlite3`. Realized volatility uses the standard deviation of the latest 21 adjusted daily log returns, annualized using 252 trading sessions.
+- **Pricing** shows European call and put values per share, Black–Scholes Greeks, separate stock price, expiry and interest rate sweeps, and a stock price vs. volatility heatmap. At the default inputs the call is **$5.43** and the put is **$4.45**.
+- **Monte Carlo** uses the same sidebar inputs. Choose a payoff and side, then select **Run simulation**. European estimates include a Black–Scholes benchmark. For an exotic option, select **Compare scenarios** to see the base value, shocked value and dollar change per share.
+- **Market data** lets you download daily prices, fetch the latest available five-minute bar or browse calls and puts by expiration. Copy a USD price or historical realized volatility into the calculator. The sidebar records the source of each snapshot. The strike stays fixed until you change it.
 
-## Validation
+### Payoffs and scenarios
+
+All four payoffs support calls and puts. Each contract starts today without prior observations.
+
+| Payoff | What determines the payoff at expiration |
+| --- | --- |
+| European | Terminal stock price relative to strike |
+| Asian, fixed strike | Arithmetic average of equally spaced future prices, including expiry and excluding today's spot |
+| Barrier | European payoff conditional on an up or down barrier. A touch activates a knock-in and cancels a knock-out. No rebate. |
+| Lookback, fixed strike | Highest observed price for a call or lowest for a put, relative to strike |
+
+Barrier and lookback monitoring includes today's spot and expiry. Observations are discrete. A crossing between observations can go undetected. Changing the schedule changes which prices count.
+
+Spot shocks are relative percentages. A +5% shock moves $100 to $105. Volatility shocks are percentage points with a floor of zero. A +5 pp shock moves 25% to 30%. The three comparisons hold contract terms fixed and replay the same seeded draws to reduce sampling noise in differences.
+
+### Model assumptions
+
+Both models assume no dividends, constant annual volatility, a constant continuously compounded risk-free rate and a 365-day year. Monte Carlo simulates risk-neutral geometric Brownian motion and discounts each payoff to today. Listed contracts may have different dividend and exercise features.
+
+Vega and Rho use a one-percentage-point change. Theta uses one calendar day elapsed. At zero volatility or expiry, the dashboard uses deterministic values and hides the regular Greek formulas.
+
+## Convergence example
+
+Use a European call, $100 spot and strike, 25% volatility, 4% rate, 90 days and seed 42. The Black–Scholes benchmark is **$5.4313** per share.
+
+| Paths | Monte Carlo | Standard error | Approx. 95% interval |
+| ---: | ---: | ---: | ---: |
+| 5,000 | $5.2662 | $0.1136 | $5.0435 to $5.4888 |
+| 50,000 | $5.4352 | $0.0365 | $5.3637 to $5.5068 |
+| 200,000 | $5.4385 | $0.0183 | $5.4027 to $5.4743 |
+
+Quadrupling paths from 50,000 to 200,000 roughly halves the standard error even as the estimate moves slightly farther from the benchmark. The interval measures sampling uncertainty under the chosen model. It excludes model and input uncertainty. Rare payoffs can be missed entirely.
+
+## Data sources and limits
+
+[Yahoo Finance via yfinance](https://github.com/ranaroussi/yfinance) provides on-demand data that may be delayed. A five-minute bar carries its start time. The dashboard shows its age at page update and the fetch time. A failed refresh flags the previous bar as stale and disables copying until a successful fetch. Already copied inputs remain fixed. Check timestamps even after a successful fetch, especially outside trading hours.
+
+Daily downloads update local SQLite rows by ticker and trading date in `market_history.sqlite3`. Historical realized volatility uses the sample standard deviation of the last 21 adjusted daily log returns, annualized over 252 sessions. The chain's IV is specific to each listed contract. Its last trade time can precede the chain fetch time. Both timestamps are in UTC.
+
+## Reproduce the checks
 
 ```bash
 .venv/bin/python -B -W error -m unittest discover -v
+.venv/bin/python -B -W error -m unittest test_dashboard -v
+.venv/bin/python -B -W error validate_models.py
 ```
 
-The 11 tests cover reference prices, put–call parity, invalid and boundary inputs, array pricing, all five Greeks against finite differences, and market-data normalization and SQLite updates. The tests run without a market-data connection. The default example uses a $100 stock price, a $100 strike, 25% volatility, a 4% annual rate, and 90 days to expiry. It returns **$5.43 for the call** and **$4.45 for the put**.
+The first command includes the Streamlit tests. The second runs those tests alone without a browser. The third compares 18 European prices with Black–Scholes and reproduces the convergence and lookback monitoring examples. All three run without market requests. The [GitHub Actions workflow](.github/workflows/tests.yml) runs the full suite and model comparisons on pushes and pull requests.
 
-## Project structure
+## Code map
 
-| File | Role |
+| Files | Purpose |
 | --- | --- |
-| `pricing.py` | Black–Scholes pricing, input validation, and analytical Greeks |
-| `app.py` | Streamlit calculator, risk table, and Plotly scenario charts |
-| `market_data.py` | Yahoo Finance requests and SQLite history queries |
-| `market_view.py` | Market Data tab and calculator input controls |
-| `main.py` | Command-line pricing and finite-difference demonstration |
-| `test_pricing.py`, `test_market_data.py` | Automated validation |
+| `app.py`, `pricing.py` | Streamlit layout, charts, Black–Scholes prices and Greeks |
+| `monte_carlo.py`, `monte_carlo_view.py` | Simulation, payoff rules, shock calculations and controls |
+| `market_data.py`, `market_view.py` | Yahoo Finance requests, SQLite history and input transfer |
+| `main.py`, `validate_models.py` | Command-line pricing, finite differences and model comparisons |
+| `test_pricing.py`, `test_monte_carlo.py`, `test_market_data.py`, `test_dashboard.py` | Offline model, data and dashboard tests |

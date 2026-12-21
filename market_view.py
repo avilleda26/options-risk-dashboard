@@ -32,8 +32,21 @@ CHAIN_COLUMNS = {
 }
 
 
-def _set_pricing_input(key, value):
+def _set_pricing_input(key, value, source):
     st.session_state[key] = float(value)
+    st.session_state[f"{key}_source"] = source
+
+
+def _utc_timestamp():
+    return pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _bar_age(start):
+    elapsed = pd.Timestamp.now(tz="UTC") - start
+    if elapsed.total_seconds() < 0:
+        return "Bar time is in the future"
+    hours, minutes = divmod(int(elapsed.total_seconds() // 60), 60)
+    return f"Bar age at page update: {hours}h {minutes}m"
 
 
 def _render_prices(symbol, period):
@@ -50,9 +63,15 @@ def _render_prices(symbol, period):
     with quote_controls:
         if st.button("Fetch recent price"):
             try:
-                st.session_state["market_quote"] = (symbol, fetch_recent_price(symbol))
+                quote = fetch_recent_price(symbol)
+                st.session_state["market_quote_snapshot"] = (symbol, quote, _utc_timestamp())
+                st.session_state.pop("market_quote_failure", None)
             except MarketDataError as error:
-                st.warning(str(error))
+                previous = st.session_state.get("market_quote_snapshot")
+                if previous and previous[0] == symbol:
+                    st.session_state["market_quote_failure"] = f"{_utc_timestamp()} · {error}"
+                else:
+                    st.warning(str(error))
 
     try:
         history = load_history(symbol)
@@ -60,25 +79,33 @@ def _render_prices(symbol, period):
         st.warning("Could not read the local SQLite history.")
         history = pd.DataFrame()
 
-    recent = st.session_state.get("market_quote")
+    recent = st.session_state.get("market_quote_snapshot")
     quote = recent[1] if recent and recent[0] == symbol else None
+    failure = st.session_state.get("market_quote_failure") if quote else None
     if quote is not None:
         timestamp = quote.bar_start.strftime("%b %d, %Y %H:%M %Z")
         currency = quote.currency or "currency unavailable"
-        st.metric("Latest available 5-minute price", f"{quote.price:,.2f} {currency}")
-        st.caption(f"Yahoo Finance · Bar began {timestamp} · May be delayed")
+        if failure:
+            st.warning(f"Refresh failed at {failure} The previous quote is stale. "
+                       "Fetch successfully before copying it again.")
+        label = "Previous 5-minute price (stale)" if failure else "Latest available 5-minute price"
+        st.metric(label, f"{quote.price:,.2f} {currency}")
+        source = f"{symbol} · Yahoo Finance · Bar began {timestamp}"
+        st.caption(f"{source} · {_bar_age(quote.bar_start)} · Fetched {recent[2]} · May be delayed")
         price, price_currency = quote.price, quote.currency
     elif not history.empty:
         last = history.iloc[-1]
         currency = last["currency"] or "currency unavailable"
         st.metric("Latest saved daily price", f"{last['close']:,.2f} {currency}")
-        st.caption(f"Yahoo Finance via SQLite · {last['trade_date']}")
+        source = f"{symbol} · Yahoo Finance via SQLite · Daily close {last['trade_date']}"
+        st.caption(source)
         price, price_currency = last["close"], last["currency"]
     else:
         price, price_currency = None, None
 
     if price_currency == "USD" and st.button(
-        "Use price in calculator", on_click=_set_pricing_input, args=("spot", price)
+        "Use price in calculator", disabled=bool(failure),
+        on_click=_set_pricing_input, args=("spot", price, source)
     ):
         st.success("Stock price updated. Open the Pricing tab to see the new values.")
 
@@ -99,11 +126,13 @@ def _render_prices(symbol, period):
         daily_returns = np.log(adjusted_prices).diff().dropna()
         volatility = float(daily_returns.std() * np.sqrt(252) * 100)
         st.metric("Annualized realized volatility", f"{volatility:.2f}%")
-        st.caption("Based on the last 21 adjusted daily returns and 252 sessions per year.")
+        st.caption("Historical realized volatility uses 21 adjusted daily log returns, "
+                   "annualized over 252 sessions. The option chain shows contract-specific implied volatility.")
         if st.button(
             "Use volatility in calculator",
             on_click=_set_pricing_input,
-            args=("volatility", volatility),
+            args=("volatility", volatility,
+                  f"{symbol} · Yahoo Finance · 21-return realized volatility through {history['trade_date'].iloc[-1]}"),
         ):
             st.success("Volatility updated. Open the Pricing tab to see the new values.")
 
@@ -124,7 +153,8 @@ def _render_contracts(contracts):
 
 def _render_option_chain(symbol):
     st.subheader("Options chain")
-    st.caption("Yahoo Finance quotes may be delayed. Last trade times are shown in UTC.")
+    st.caption("Yahoo Finance quotes may be delayed. IV is the implied volatility of each listed contract. "
+               "Last trade times are shown in UTC.")
     if st.button("Find option expirations"):
         try:
             expirations = fetch_expirations(symbol)
@@ -141,19 +171,22 @@ def _render_option_chain(symbol):
 
     expiration = st.selectbox("Expiration date", selected[1], key=f"market_expiration_{symbol}")
     if st.button("Load option chain"):
+        st.session_state.pop("market_chain_snapshot", None)
         try:
             calls, puts = fetch_option_chain(symbol, expiration)
-            st.session_state["market_chain"] = (symbol, expiration, calls, puts)
+            st.session_state["market_chain_snapshot"] = (symbol, expiration, calls, puts, _utc_timestamp())
         except MarketDataError as error:
             st.warning(str(error))
 
-    chain = st.session_state.get("market_chain")
+    chain = st.session_state.get("market_chain_snapshot")
     if chain and chain[:2] == (symbol, expiration):
+        st.caption(f"{symbol} · Yahoo Finance · Chain fetched {chain[4]}")
         side = st.radio("Contracts", ("Calls", "Puts"), horizontal=True)
         _render_contracts(chain[2] if side == "Calls" else chain[3])
 
 
 def render_market_data():
+    st.caption("Yahoo Finance via yfinance · On demand, potentially delayed. Prices do not update automatically.")
     symbol_column, period_column = st.columns(2)
     with symbol_column:
         raw_symbol = st.text_input("Ticker symbol", "SPY")
