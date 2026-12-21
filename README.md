@@ -1,5 +1,7 @@
 # Options Pricing & Risk Analytics Dashboard
 
+**[Open the live dashboard](https://avilleda26-options-risk.streamlit.app/)** · No sign-in required.
+
 Price a European option two ways, then explore how the payoff changes when a barrier, an average or a running extreme matters. This Streamlit app combines Black–Scholes prices and Greeks, Monte Carlo simulation, scenario charts and optional Yahoo Finance data.
 
 **Start with the [two-minute interview demo](DEMO.md)** or see [model validation and market data checks](VALIDATION.md).
